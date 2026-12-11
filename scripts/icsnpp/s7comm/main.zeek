@@ -32,9 +32,29 @@ export{
         destination_p           : port      &log;   ##< Destination Port
         pdu_code                : string    &log;   ##< COTP PDU Type Code (in hex)
         pdu_name                : string    &log;   ##< COTP PDU Type Name
+        tpdu_number             : count     &log &optional;   ##< DT/ED TPDU sequence number (if present)
+        eot                     : bool      &log &optional;   ##< End-Of-TSDU flag on DT/ED TPDUs; F marks a non-final fragment of a larger TSDU
+        src_reference           : count     &log &optional;   ##< Source transport reference (CR/CC/DR)
+        dst_reference           : count     &log &optional;   ##< Destination transport reference (CR/CC/DR/DC/ED/AK/EA/RJ/ER)
+        tpdu_class              : count     &log &optional;   ##< Negotiated transport class (CR/CC)
     };
     global log_cotp: event(rec: COTP);
     global log_policy_cotp: Log::PolicyHook;
+
+    ## Per-connection transport-layer fields parsed from the type-specific COTP
+    ## events (cotp_data, cotp_connection_request, ...), which the generic
+    ## ``cotp`` event does not itself carry. The analyzer always enqueues the
+    ## type-specific event immediately before the generic ``cotp`` event for the
+    ## same TPDU, so the ``cotp`` handler reads and clears this slot to assemble a
+    ## single enriched cotp.log row.
+    type COTP_Transport: record {
+        tpdu_number             : count     &optional;
+        eot                     : bool      &optional;
+        src_reference           : count     &optional;
+        dst_reference           : count     &optional;
+        tpdu_class              : count     &optional;
+    };
+    global pending_cotp: table[string] of COTP_Transport;
 
     ###############################################################################################
     ###################################  S7COMM -> s7comm.log  ####################################
@@ -239,7 +259,108 @@ event cotp(c: connection,
     cotp_item$pdu_code = fmt("0x%02x", pdu);
     cotp_item$pdu_name = cotp_pdu_types[pdu];
 
+    # Fold in the transport-layer fields captured from the type-specific COTP
+    # event that fired for this same TPDU immediately before this event.
+    if ( c$uid in pending_cotp )
+    {
+        local t = pending_cotp[c$uid];
+        if ( t?$tpdu_number )
+            cotp_item$tpdu_number = t$tpdu_number;
+        if ( t?$eot )
+            cotp_item$eot = t$eot;
+        if ( t?$src_reference )
+            cotp_item$src_reference = t$src_reference;
+        if ( t?$dst_reference )
+            cotp_item$dst_reference = t$dst_reference;
+        if ( t?$tpdu_class )
+            cotp_item$tpdu_class = t$tpdu_class;
+
+        delete pending_cotp[c$uid];
+    }
+
     Log::write(LOG_COTP, cotp_item);
+}
+
+###################################################################################################
+####  Capture per-TPDU transport fields from the type-specific COTP events for cotp.log  ##########
+###################################################################################################
+event cotp_data(c: connection, is_orig: bool, tpdu_sequence_num: count, eot: count, variable_data: string)
+{
+    local t: COTP_Transport;
+    t$tpdu_number = tpdu_sequence_num;
+    t$eot = (eot != 0);
+    pending_cotp[c$uid] = t;
+}
+
+event cotp_expedited_data(c: connection, is_orig: bool, dst_reference: count, tpdu_id: count, eot: count, variable_data: string)
+{
+    local t: COTP_Transport;
+    t$dst_reference = dst_reference;
+    t$tpdu_number = tpdu_id;
+    t$eot = (eot != 0);
+    pending_cotp[c$uid] = t;
+}
+
+event cotp_connection_request(c: connection, is_orig: bool, dst_reference: count, src_reference: count, class_id: count, extended_format: count, explicit_flow_control: count, variable_data: string)
+{
+    local t: COTP_Transport;
+    t$dst_reference = dst_reference;
+    t$src_reference = src_reference;
+    t$tpdu_class = class_id;
+    pending_cotp[c$uid] = t;
+}
+
+event cotp_connection_confirm(c: connection, is_orig: bool, dst_reference: count, src_reference: count, class_id: count, extended_format: count, explicit_flow_control: count, variable_data: string)
+{
+    local t: COTP_Transport;
+    t$dst_reference = dst_reference;
+    t$src_reference = src_reference;
+    t$tpdu_class = class_id;
+    pending_cotp[c$uid] = t;
+}
+
+event cotp_disconnect_request(c: connection, is_orig: bool, dst_reference: count, src_reference: count, reason: count, variable_data: string)
+{
+    local t: COTP_Transport;
+    t$dst_reference = dst_reference;
+    t$src_reference = src_reference;
+    pending_cotp[c$uid] = t;
+}
+
+event cotp_disconnect_confirm(c: connection, is_orig: bool, dst_reference: count, src_reference: count, variable_data: string)
+{
+    local t: COTP_Transport;
+    t$dst_reference = dst_reference;
+    t$src_reference = src_reference;
+    pending_cotp[c$uid] = t;
+}
+
+event cotp_data_acknowledgement(c: connection, is_orig: bool, dst_reference: count, next_tpdu: count, variable_data: string)
+{
+    local t: COTP_Transport;
+    t$dst_reference = dst_reference;
+    pending_cotp[c$uid] = t;
+}
+
+event cotp_expedited_data_acknowledgement(c: connection, is_orig: bool, dst_reference: count, tpdu_id: count, variable_data: string)
+{
+    local t: COTP_Transport;
+    t$dst_reference = dst_reference;
+    pending_cotp[c$uid] = t;
+}
+
+event cotp_reject(c: connection, is_orig: bool, dst_reference: count, next_tpdu: count, variable_data: string)
+{
+    local t: COTP_Transport;
+    t$dst_reference = dst_reference;
+    pending_cotp[c$uid] = t;
+}
+
+event cotp_error(c: connection, is_orig: bool, dst_reference: count, error_code: count, variable_data: string)
+{
+    local t: COTP_Transport;
+    t$dst_reference = dst_reference;
+    pending_cotp[c$uid] = t;
 }
 
 ###################################################################################################
@@ -551,6 +672,9 @@ event s7comm_device_identification(c:connection, opcode: count, name: string)
 
 event connection_state_remove(c:connection)
 {
+    if ( c$uid in pending_cotp )
+        delete pending_cotp[c$uid];
+
     if (c?$s7comm_device_info)
     {
         c$s7comm_device_info$ts = network_time();
