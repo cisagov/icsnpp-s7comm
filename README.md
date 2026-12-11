@@ -108,6 +108,11 @@ This log captures COTP information for every COTP packet and logs it to **cotp.l
 | destination_p     | port      | Destination port (see *Source and Destination Fields*)            |
 | pdu_code          | string    | COTP PDU type code (in hex)                                       |
 | pdu_name          | string    | COTP PDU name                                                     |
+| tpdu_number       | count     | TPDU sequence number on DT/ED TPDUs                               |
+| eot               | bool      | End-of-TSDU flag on DT/ED TPDUs; F marks a non-final fragment of a larger TSDU |
+| src_reference     | count     | Source transport reference (connection request/confirm/disconnect)|
+| dst_reference     | count     | Destination transport reference (connection control, acknowledgements, reject, error) |
+| tpdu_class        | count     | Negotiated transport class (connection request/confirm)           |
 
 ### S7COMM Header Log (s7comm.log)
 
